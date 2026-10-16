@@ -1,0 +1,17 @@
+AWRC HUB UPDATE - 16 October 2026
+
+This ZIP contains the COMPLETE updated Hub application.
+
+1. Extract the ZIP.
+2. Open your AWRC-Hub repository on GitHub.
+3. Choose Add file > Upload files. Upload everything INSIDE the extracted folder to the repository root, replacing matching files. server.js and package.json must be at the top level.
+4. Commit the changes. Render will deploy automatically if Auto-Deploy is enabled. Otherwise choose Manual Deploy > Deploy latest commit for the existing awrc-hub service.
+
+Keep the existing Render service, disk, VAPID keys and environment settings.
+This archive contains no live subscriptions or signup data.
+
+After deployment, open the Hub once on each phone to update its notification handler. If a phone's registration was previously replaced, enable notifications again on that phone.
+
+The existing Notification Status page now includes recent delivery history after admin login. Provider acceptance and phone acknowledgement are shown separately. Older notifications have no retrospective delivery history.
+
+14 Hub tests passed locally. No notifications were broadcast during testing. This archive has not yet been deployed.

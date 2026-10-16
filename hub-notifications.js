@@ -282,7 +282,13 @@ async function verifySavedNotificationStatus() {
 
   nameInput.value = savedName;
   try {
+    if (!("Notification" in window) || Notification.permission !== 'granted') throw new Error('Notifications are not allowed');
     const endpoint = await currentPushEndpoint();
+    if (!endpoint) {
+      setEnabledButton('');
+      setStatus('Enable notifications on this device to receive training reminders.', 'error');
+      return;
+    }
     const params = new URLSearchParams({ userName: savedName });
     if (endpoint) params.set("endpoint", endpoint);
     const response = await fetch(`/api/push/status?${params.toString()}`, { cache: "no-store" });
@@ -560,3 +566,9 @@ rosterBody?.addEventListener("click", (event) => {
   if (deleteButton) void deleteRosterRow(deleteButton);
 });
 void loadMembers();
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/service-worker.js', { updateViaCache: 'none' }).then(async registration => {
+    await registration.update();
+    registration.active?.postMessage({ type: 'flush-notification-acks' });
+  }).catch(() => undefined);
+}

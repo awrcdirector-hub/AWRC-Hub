@@ -1,8 +1,9 @@
 const express = require("express");
-const { createHmac, pbkdf2Sync, randomBytes, randomUUID, timingSafeEqual } = require("crypto");
+const { createHash, createHmac, pbkdf2Sync, randomBytes, randomUUID, timingSafeEqual } = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const webPush = require("web-push");
+const { createDeliveryStore } = require("./notification-delivery");
 
 const app = express();
 const port = process.env.PORT || 10000;
@@ -19,6 +20,7 @@ const adminRecoveryEmail = "awrcdirector@gmail.com";
 const adminCredentialFile = process.env.ADMIN_CREDENTIAL_FILE || "/var/data/hub-admin-credentials.json";
 const adminResetFile = process.env.ADMIN_RESET_FILE || "/var/data/hub-admin-reset.json";
 const defaultMembers = require("./default-members.json");
+const deliveries = createDeliveryStore(path.join(path.dirname(stateFile), ".hub-deliveries.json"), (...args) => webPush.sendNotification(...args));
 
 const allowedOrigins = new Set([
   "https://awrc-hub.onrender.com",
@@ -66,6 +68,20 @@ app.use(
     extensions: ["html"],
   }),
 );
+
+app.get('/api/admin/notification-deliveries', (req, res) => {
+  if (!adminAuthorised(req)) return res.status(401).json({ error: 'Admin login required' });
+  res.setHeader('Cache-Control', 'no-store');
+  try { res.json({ history: deliveries.history() }); }
+  catch { res.status(503).json({ error: 'Delivery history is unavailable' }); }
+});
+
+app.post('/api/notifications/ack', (req, res) => {
+  try {
+    if (!deliveries.acknowledge(req.body || {})) return res.status(400).json({ error: 'Invalid acknowledgement' });
+    res.json({ ok: true });
+  } catch { res.status(503).json({ error: 'Acknowledgement storage unavailable' }); }
+});
 
 function requiredEnv(name) {
   const value = (process.env[name] || "").trim();
@@ -369,7 +385,7 @@ app.get("/api/push/status", (req, res) => {
     users,
     userRegistered,
     deviceRegistered,
-    registered: Boolean(userRegistered && (deviceRegistered ?? true)),
+    registered: Boolean(endpoint && state.subscriptions.some(item => item.subscription?.endpoint === endpoint && item.userName.toLowerCase() === userName.toLowerCase())),
   });
 });
 
@@ -512,16 +528,16 @@ app.post("/api/push/subscribe", (req, res) => {
   }
 
   const state = readState();
+  const existing = state.subscriptions.find(item => item.subscription?.endpoint === endpoint);
   state.subscriptions = state.subscriptions.filter((item) => {
     const sameEndpoint = item.subscription?.endpoint === endpoint;
-    const sameUser = item.userName?.toLowerCase() === userName.toLowerCase();
-    return !sameEndpoint && !sameUser;
+    return !sameEndpoint;
   });
   state.subscriptions.push({
-    id: randomUUID(),
+    id: existing?.id || randomUUID(),
     userName,
     subscription,
-    createdAt: new Date().toISOString(),
+    createdAt: existing?.createdAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   });
   writeState(state);
@@ -564,38 +580,29 @@ app.post("/api/notifications/send", async (req, res) => {
     requireInteraction: Boolean(req.body.requireInteraction),
   };
 
-  const expiredEndpoints = new Set();
-  const results = await Promise.allSettled(
-    targets.map((item) =>
-      webPush.sendNotification(item.subscription, JSON.stringify(payload)).catch((error) => {
-        if (error.statusCode === 404 || error.statusCode === 410) {
-          expiredEndpoints.add(subscriptionKey(item));
-        }
-        throw error;
-      }),
-    ),
-  );
-
-  if (expiredEndpoints.size) {
-    state.subscriptions = state.subscriptions.filter((item) => !expiredEndpoints.has(subscriptionKey(item)));
-    writeState(state);
+  try {
+    const legacyKey = appName === 'training-signup' && /^awrc-(training|coach)-/.test(String(req.body.tag || ''))
+      ? `legacy:${req.body.tag}:${createHash('sha256').update(JSON.stringify(payload)).digest('hex')}` : undefined;
+    const result = await deliveries.send({ key: typeof req.body.notificationId === 'string' ? req.body.notificationId.slice(0, 500) : legacyKey,
+      payload, recipients: [...new Set(recipients)], targets, ttl: req.body.ttlSeconds });
+    if (result.expiredEndpoints.length) {
+      const current = readState();
+      current.subscriptions = current.subscriptions.filter(item => !result.expiredEndpoints.includes(subscriptionKey(item)));
+      writeState(current);
+    }
+    const { expiredEndpoints, ...publicResult } = result;
+    console.log(JSON.stringify({ event: 'notification-provider-result', deliveryId: result.deliveryId, accepted: result.accepted, failed: result.failed, missingRecipients: result.missingRecipients.length }));
+    res.status(result.ok ? 200 : 502).json(publicResult);
+  } catch (error) {
+    res.status(error.statusCode === 409 ? 409 : 503).json({ ok: false, error: error.statusCode === 409 ? error.message : 'Notification storage unavailable; acceptance unconfirmed' });
   }
-
-  res.json({
-    ok: true,
-    app: appName,
-    requestedRecipients: recipients,
-    matchedDevices: targets.length,
-    sent: results.filter((result) => result.status === "fulfilled").length,
-    failed: results.filter((result) => result.status === "rejected").length,
-    removedExpired: expiredEndpoints.size,
-  });
 });
 
 app.get("*", (_req, res) => {
   res.sendFile(path.join(publicDir, "index.html"));
 });
 
-app.listen(port, () => {
+if (require.main === module) app.listen(port, () => {
   console.log(`AWRC Hub running on port ${port}`);
 });
+module.exports = app;

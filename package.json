@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "test": "node --test tests/*.test.js",
     "start": "node server.js",
     "vapid": "node scripts/generate-vapid-keys.js"
   },

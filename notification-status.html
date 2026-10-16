@@ -5,6 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AWRC Hub Notification Status</title>
   <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .shell { width: min(1100px, calc(100% - 32px)); margin: 32px auto; }
+    .hero { margin-bottom: 24px; }
+    .shell .admin-panel, .shell .admin-tools { width: 100%; max-width: none; }
+    .shell .status-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 20px 0; }
+    .shell .status-grid[hidden], #deliveryPanel[hidden] { display: none; }
+    .app-card { padding: 22px; border: 1px solid var(--line); border-radius: 14px; background: white; overflow-wrap: anywhere; }
+    .app-card h2 { margin: 0 0 12px; }
+    #deliveryHistory article { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 8px; }
+    #deliveryHistory li { margin-bottom: 14px; line-height: 1.6; }
+    #refreshDeliveries { padding: 10px 16px; border: 0; border-radius: 8px; color: white; background: var(--green); cursor: pointer; }
+    @media (max-width: 600px) { .shell .status-grid { grid-template-columns: 1fr; } .app-card { padding: 16px; } }
+  </style>
 </head>
 <body>
   <main class="shell">
@@ -36,6 +49,13 @@
         <div class="member-list" id="missingList"></div>
       </article>
     </section>
+    <section class="app-card" id="deliveryPanel" hidden>
+      <h2>Recent notifications</h2>
+      <p>Provider acceptance is not proof of phone receipt. Display requested means the phone accepted the display call; it does not prove an alert was seen or heard. Missing acknowledgements remain unconfirmed, including phones running the older Hub version.</p>
+      <button type="button" id="refreshDeliveries">Refresh delivery history</button>
+      <p id="deliveryMessage" role="status"></p>
+      <div id="deliveryHistory"></div>
+    </section>
   </main>
 
   <script>
@@ -47,6 +67,26 @@
     const missingCount = document.querySelector("#missingCount");
     const enabledList = document.querySelector("#enabledList");
     const missingList = document.querySelector("#missingList");
+    let statusToken = '';
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+    }
+    function localTime(value) { return value ? new Date(value).toLocaleString('en-NZ', { timeZone: 'Pacific/Auckland' }) : 'Unconfirmed'; }
+    async function loadDeliveries() {
+      const message = document.querySelector('#deliveryMessage');
+      try {
+        const response = await fetch('/api/admin/notification-deliveries', { headers: { Authorization: `Bearer ${statusToken}` }, cache: 'no-store' });
+        if (!response.ok) throw Error('Delivery history could not be loaded. Sign in again if your session expired.');
+        const data = await response.json();
+        document.querySelector('#deliveryHistory').innerHTML = (data.history || []).map(entry => {
+          const devices = entry.devices.map(device => `<li>${escapeHtml(device.userName)} — device ${escapeHtml(device.id.slice(0, 8))}<br>Provider accepted: ${escapeHtml(localTime(device.acceptedAt))}; phone received: ${escapeHtml(localTime(device.receivedAt))}; display requested: ${escapeHtml(localTime(device.displayedAt))}; clicked: ${escapeHtml(localTime(device.clickedAt))}${device.error && !device.receivedAt ? `<br>${escapeHtml(device.error)}` : ''}</li>`).join('');
+          const missing = entry.missingRecipients.length ? `<p>No provider acceptance confirmed for: ${escapeHtml(entry.missingRecipients.join(', '))}</p>` : '';
+          return `<article><h3>${escapeHtml(entry.title)}</h3><p>${escapeHtml(localTime(entry.createdAt))} NZ — ${escapeHtml(entry.app)}</p>${missing}<ul>${devices}</ul></article>`;
+        }).join('') || '<p>No tracked notifications yet.</p>';
+        message.textContent = 'Showing the latest 200 notifications, retained for 30 days. Times are New Zealand time.';
+      } catch (error) { message.textContent = error.message; }
+    }
+    document.querySelector('#refreshDeliveries').addEventListener('click', loadDeliveries);
 
     function setMessage(text, kind = "neutral") {
       message.textContent = text;
@@ -55,7 +95,7 @@
 
     function listHtml(names) {
       if (!names.length) return '<p class="notify-status">No names to show.</p>';
-      return names.map((name) => `<span class="member-pill">${name}</span>`).join("");
+      return names.map((name) => `<span class="member-pill">${escapeHtml(name)}</span>`).join("");
     }
 
     form?.addEventListener("submit", async (event) => {
@@ -71,6 +111,10 @@
         setMessage(loginData.error || "Incorrect admin password.", "error");
         return;
       }
+      statusToken = loginData.token;
+      password.value = '';
+      document.querySelector('#deliveryPanel').hidden = false;
+      await loadDeliveries();
 
       const response = await fetch("/api/admin/notification-status", {
         headers: { Authorization: `Bearer ${loginData.token}` },
