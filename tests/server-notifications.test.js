@@ -7,7 +7,7 @@ const { pbkdf2Sync } = require('node:crypto');
 test('local HTTP integration: registrations, failures, auth, receipts, and roster concurrency', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awrc-server-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  Object.assign(process.env, { HUB_STATE_FILE: path.join(dir, 'state.json'), HUB_NOTIFY_SECRET: 'test-notify-secret', ADMIN_SESSION_SECRET: 'test-session-secret', ADMIN_PASSWORD_SALT: 'test-salt', ADMIN_PASSWORD_HASH: pbkdf2Sync('test-password', 'test-salt', 210000, 32, 'sha256').toString('hex') });
+  Object.assign(process.env, { HUB_STATE_FILE: path.join(dir, 'state.json'), HUB_NOTIFY_SECRET: 'test-notify-secret', LOGBOOK_NOTIFY_SECRET: 'test-logbook-secret', ADMIN_SESSION_SECRET: 'test-session-secret', ADMIN_PASSWORD_SALT: 'test-salt', ADMIN_PASSWORD_HASH: pbkdf2Sync('test-password', 'test-salt', 210000, 32, 'sha256').toString('hex') });
   const webPush = require('web-push');
   const keys = webPush.generateVAPIDKeys();
   process.env.VAPID_PUBLIC_KEY = keys.publicKey; process.env.VAPID_PRIVATE_KEY = keys.privateKey;
@@ -45,6 +45,13 @@ test('local HTTP integration: registrations, failures, auth, receipts, and roste
   await api('/api/notifications/send', legacy, auth);
   await api('/api/notifications/send', legacy, auth);
   assert.equal(sent.length, 2);
+  const logbookJob = { ...job, app: 'logbook', notificationId: 'logbook-alert', title: 'Boat signed out' };
+  assert.equal((await api('/api/notifications/send', logbookJob)).status, 401);
+  assert.equal((await api('/api/notifications/send', logbookJob, auth)).status, 401);
+  const logbookResponse = await api('/api/notifications/send', logbookJob, { 'X-Hub-Notify-Secret': 'test-logbook-secret' });
+  assert.equal(logbookResponse.status, 200);
+  assert.equal((await logbookResponse.json()).accepted, 1);
+  assert.equal(sent.at(-1).app, 'logbook');
   assert.equal((await api('/api/notifications/send', { ...job, notificationId: 'missing', recipients: ['Nobody'] }, auth)).status, 502);
   assert.equal((await api('/api/admin/notification-deliveries')).status, 401);
   const token = (await (await api('/api/admin/login', { password: 'test-password' })).json()).token;

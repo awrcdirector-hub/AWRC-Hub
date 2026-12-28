@@ -34,7 +34,7 @@
     <link rel="apple-touch-icon" href="./awrc-hub-icon.png" />
     <link rel="manifest" href="./manifest.webmanifest" />
     <link rel="stylesheet" href="./styles.css?v=202608271155" />
-    <script src="./hub-notifications.js?v=20261228" defer></script>
+    <script src="./hub-notifications.js?v=20261228-hub" defer></script>
   </head>
   <body>
     <main class="hub" aria-label="AWRC Hub">
@@ -78,7 +78,7 @@
       </nav>
 
       <section class="utility-panel" aria-label="Hub utilities">
-        <details class="notify-panel">
+        <details class="notify-panel" id="notifications">
           <summary>Notifications</summary>
           <form class="notify-form" id="hubNotifyForm">
             <label for="hubNotifyName">Your name</label>
@@ -87,7 +87,7 @@
               <datalist id="memberOptions"></datalist>
               <button id="hubEnableNotifications" type="submit">Enable</button>
             </div>
-            <p class="notify-status" id="hubNotifyStatus" role="status">Choose your name to enable Hub notifications on this device.</p>
+            <p class="notify-status" id="hubNotifyStatus" role="status">Choose your name and enable notifications once on this device for both Training Signup and Logbook.</p>
           </form>
         </details>
 

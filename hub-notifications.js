@@ -316,7 +316,7 @@ async function verifySavedNotificationStatus() {
     const endpoint = subscription?.endpoint;
     if (!endpoint) {
       setEnabledButton('');
-      setStatus('Enable notifications on this device to receive training reminders.', 'error');
+      setStatus('Enable notifications on this device to receive Training Signup and Logbook alerts.', 'error');
       return;
     }
     if (!subscriptionMatchesKey(subscription, await getPublicKey())) {
@@ -615,6 +615,10 @@ window.addEventListener("focus", () => { void verifySavedNotificationStatus(); }
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void verifySavedNotificationStatus();
 });
+if (location.hash === "#notifications" || location.hash === "#hubNotifyForm") {
+  const panel = document.querySelector(".notify-panel");
+  if (panel) panel.open = true;
+}
 void loadMembers();
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/service-worker.js', { updateViaCache: 'none' }).then(async registration => {

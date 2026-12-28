@@ -16,6 +16,7 @@ const vapidPublicKey = process.env.VAPID_PUBLIC_KEY || "";
 const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY || "";
 const vapidSubject = process.env.VAPID_SUBJECT || "mailto:admin@awrc.local";
 const notifySecret = process.env.HUB_NOTIFY_SECRET || "";
+const logbookNotifySecret = process.env.LOGBOOK_NOTIFY_SECRET || "";
 const adminRecoveryEmail = "awrcdirector@gmail.com";
 const adminCredentialFile = process.env.ADMIN_CREDENTIAL_FILE || "/var/data/hub-admin-credentials.json";
 const adminResetFile = process.env.ADMIN_RESET_FILE || "/var/data/hub-admin-reset.json";
@@ -568,7 +569,13 @@ app.post("/api/push/subscribe", (req, res) => {
 });
 
 app.post("/api/notifications/send", async (req, res) => {
-  if (!authorised(req)) {
+  const appName = String(req.body.app || "hub").trim().toLowerCase();
+  // This newly centralised path requires a dedicated server-to-server secret.
+  // Preserve established Signup and other Hub callers during the migration.
+  if (appName === "logbook") {
+    if (!logbookNotifySecret) return res.status(503).json({ error: "Logbook notification routing is not configured" });
+    if (!safeEqual(req.headers["x-hub-notify-secret"], logbookNotifySecret)) return res.status(401).json({ error: "Not authorised" });
+  } else if (!authorised(req)) {
     res.status(401).json({ error: "Not authorised" });
     return;
   }
@@ -578,7 +585,6 @@ app.post("/api/notifications/send", async (req, res) => {
     return;
   }
 
-  const appName = String(req.body.app || "hub").trim();
   const recipients = Array.isArray(req.body.recipients)
     ? req.body.recipients.map(normaliseName).filter(Boolean)
     : [normaliseName(req.body.recipient)].filter(Boolean);

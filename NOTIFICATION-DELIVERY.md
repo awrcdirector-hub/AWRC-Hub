@@ -26,3 +26,9 @@ Older phone workers do not send acknowledgements until updated. Historical remin
 ## Validation
 
 Run `npm install` and `npm test` (or `pnpm install` and `pnpm test`). Fourteen local tests cover HTTP routes, multiple devices, device reassignment, false success, expired subscriptions, safe roster updates during sends, retry cooldowns, duplicate IDs, durable acceptance records, authenticated acknowledgements, failed display calls, and offline acknowledgement replay. All provider requests are stubbed; no real push is sent.
+
+## Central Logbook routing (December 2026)
+
+The Logbook now sends new server-generated sign-out, sign-in, overdue, damage and maintenance notifications to this Hub first. Each recipient has a stable delivery ID. The Logbook only uses its separately registered legacy push devices if the Hub does not confirm acceptance for that recipient. If a Hub request times out after provider acceptance, a backup notification may duplicate the first; the Hub does not claim device receipt without acknowledgement.
+
+The Hub and Logbook must have the same private `LOGBOOK_NOTIFY_SECRET` configured on Render. Never put its value in the repository or browser. The Hub rejects unauthenticated `app: "logbook"` sends. Signup continues to use its existing notification integration. The Hub notification status page includes Logbook deliveries.
