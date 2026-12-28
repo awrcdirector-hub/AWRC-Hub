@@ -205,14 +205,18 @@ function readState() {
       subscriptions: Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [],
       members: normaliseMembers(parsed.members),
     };
-  } catch (_error) {
+  } catch (error) {
+    // A corrupt/unreadable live file is not an empty roster. Never overwrite it.
+    if (error.code !== "ENOENT") throw error;
     return { subscriptions: [], members: normaliseMembers(defaultMembers) };
   }
 }
 
 function writeState(state) {
   fs.mkdirSync(path.dirname(stateFile), { recursive: true });
-  fs.writeFileSync(stateFile, `${JSON.stringify(state, null, 2)}\n`);
+  const temporary = `${stateFile}.${randomUUID()}.tmp`;
+  fs.writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`);
+  fs.renameSync(temporary, stateFile);
 }
 
 function stateStorageStatus() {
@@ -229,6 +233,8 @@ function stateStorageStatus() {
 function normaliseName(name) {
   return String(name || "").trim().replace(/\s+/g, " ");
 }
+
+function nameKey(name) { return normaliseName(name).toLowerCase(); }
 
 function memberSlug(name) {
   return normaliseName(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "");
@@ -369,12 +375,13 @@ app.get("/api/push/public-key", (_req, res) => {
 });
 
 app.get("/api/push/status", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
   const userName = normaliseName(req.query.userName);
   const endpoint = normaliseName(req.query.endpoint);
   const state = readState();
   const users = [...new Set(state.subscriptions.map((item) => item.userName).filter(Boolean))].sort();
   const userRegistered = userName
-    ? state.subscriptions.some((item) => item.userName.toLowerCase() === userName.toLowerCase())
+    ? state.subscriptions.some((item) => nameKey(item.userName) === nameKey(userName))
     : null;
   const deviceRegistered = endpoint
     ? state.subscriptions.some((item) => item.subscription?.endpoint === endpoint)
@@ -385,7 +392,7 @@ app.get("/api/push/status", (req, res) => {
     users,
     userRegistered,
     deviceRegistered,
-    registered: Boolean(endpoint && state.subscriptions.some(item => item.subscription?.endpoint === endpoint && item.userName.toLowerCase() === userName.toLowerCase())),
+    registered: Boolean(endpoint && state.subscriptions.some(item => item.subscription?.endpoint === endpoint && nameKey(item.userName) === nameKey(userName))),
   });
 });
 
@@ -490,6 +497,15 @@ app.post("/api/members", (req, res) => {
     roles: incomingRoles,
     active: hasBodyField(req.body, "active") ? req.body.active : existing?.active,
   });
+  // A rename of the same roster ID must retain that member's devices.
+  if (existing && nameKey(existing.name) !== nameKey(name)) {
+    if (members.some(member => member.id !== existing.id && nameKey(member.name) === nameKey(name)) ||
+        state.subscriptions.some(item => nameKey(item.userName) === nameKey(name))) {
+      return res.status(409).json({ error: "That name already belongs to another registration. Resolve the duplicate before renaming." });
+    }
+    state.subscriptions = state.subscriptions.map(item => nameKey(item.userName) === nameKey(existing.name)
+      ? { ...item, userName: name, updatedAt: new Date().toISOString() } : item);
+  }
   const nextMembers = existing
     ? members.map((member) => (member.id === existing.id ? nextProfile : member))
     : [...members, nextProfile];
@@ -522,13 +538,19 @@ app.post("/api/push/subscribe", (req, res) => {
   const subscription = req.body.subscription;
   const endpoint = subscription?.endpoint;
 
-  if (!userName || !subscription || !endpoint) {
+  if (!userName || !subscription || typeof endpoint !== "string" || !endpoint) {
     res.status(400).json({ error: "userName and subscription are required" });
     return;
   }
 
   const state = readState();
   const existing = state.subscriptions.find(item => item.subscription?.endpoint === endpoint);
+  if (req.body.restoreOnly === true && !state.members.some(member => member.active !== false && nameKey(member.name) === nameKey(userName))) {
+    return res.status(409).json({ error: "This name is not an active Hub member. Choose your current roster name." });
+  }
+  if (req.body.restoreOnly === true && existing && nameKey(existing.userName) !== nameKey(userName)) {
+    return res.status(409).json({ error: "This device is registered to another name. Choose your name and tap Enable to confirm." });
+  }
   state.subscriptions = state.subscriptions.filter((item) => {
     const sameEndpoint = item.subscription?.endpoint === endpoint;
     return !sameEndpoint;
@@ -566,9 +588,10 @@ app.post("/api/notifications/send", async (req, res) => {
     return;
   }
 
-  const recipientSet = new Set(recipients.map((name) => name.toLowerCase()));
+  const recipientSet = new Set(recipients.map(nameKey));
   const state = readState();
-  const targets = state.subscriptions.filter((item) => recipientSet.has(item.userName?.toLowerCase()));
+  const targets = state.subscriptions.filter(item => item.subscription?.endpoint && recipientSet.has(nameKey(item.userName)))
+    .map(item => ({ ...item, userName: recipients.find(name => nameKey(name) === nameKey(item.userName)) }));
   const payload = {
     title: req.body.title || "AWRC Hub",
     body: req.body.body || req.body.message || "Open AWRC Hub for details.",
@@ -587,11 +610,12 @@ app.post("/api/notifications/send", async (req, res) => {
       payload, recipients: [...new Set(recipients)], targets, ttl: req.body.ttlSeconds });
     if (result.expiredEndpoints.length) {
       const current = readState();
-      current.subscriptions = current.subscriptions.filter(item => !result.expiredEndpoints.includes(subscriptionKey(item)));
+      current.subscriptions = current.subscriptions.filter(item => !result.expiredEndpoints.includes(subscriptionKey(item))
+        || !targets.some(target => subscriptionKey(target) === subscriptionKey(item) && target.updatedAt === item.updatedAt));
       writeState(current);
     }
     const { expiredEndpoints, ...publicResult } = result;
-    console.log(JSON.stringify({ event: 'notification-provider-result', deliveryId: result.deliveryId, accepted: result.accepted, failed: result.failed, missingRecipients: result.missingRecipients.length }));
+    console.log(JSON.stringify({ event: 'notification-provider-result', deliveryId: result.deliveryId, accepted: result.accepted, failed: result.failed, missingRecipients: result.missingRecipients.length, matchedDevices: result.matchedDevices, app: appName }));
     res.status(result.ok ? 200 : 502).json(publicResult);
   } catch (error) {
     res.status(error.statusCode === 409 ? 409 : 503).json({ ok: false, error: error.statusCode === 409 ? error.message : 'Notification storage unavailable; acceptance unconfirmed' });

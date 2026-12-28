@@ -61,3 +61,35 @@ test('local HTTP integration: registrations, failures, auth, receipts, and roste
   assert.ok(saved.subscriptions.some(item => item.subscription.endpoint.endsWith('/new')));
   assert.ok(!saved.subscriptions.some(item => item.subscription.endpoint.endsWith('/expired')));
 });
+
+test('Hub safely restores missing existing subscriptions, preserves renamed members and rejects stale identity takeovers', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'awrc-restore-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  process.env.HUB_STATE_FILE = path.join(dir, 'state.json');
+  fs.writeFileSync(process.env.HUB_STATE_FILE, JSON.stringify({ members: [{id:'athlete-1', name:'Test Athlete'}, {id:'athlete-2', name:'Other Athlete'}], subscriptions: [] }));
+  delete require.cache[require.resolve('../server')];
+  const webPush = require('web-push');
+  const sent = [];
+  webPush.sendNotification = async (subscription, payload) => sent.push([subscription.endpoint, JSON.parse(payload)]);
+  const app = require('../server');
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const api = (url, body, headers={}) => fetch(origin+url, { method: body ? 'POST' : 'GET', headers: {'Content-Type':'application/json', ...headers}, ...(body ? {body: JSON.stringify(body)} : {}) });
+  const subscription = { endpoint: 'https://push.example/device' };
+  assert.equal((await api('/api/push/subscribe', {userName:'Test Athlete', subscription, restoreOnly:true})).status,200);
+  assert.equal((await api('/api/push/subscribe', {userName:'Other Athlete', subscription, restoreOnly:true})).status,409);
+  assert.equal((await api('/api/push/subscribe', {userName:'Not in roster', subscription:{endpoint:'https://push.example/unknown'}, restoreOnly:true})).status,409);
+  const token = (await (await api('/api/admin/login', { password: 'test-password' })).json()).token;
+  const admin = { Authorization: `Bearer ${token}` };
+  assert.equal((await api('/api/members', {id:'athlete-1', name:'Renamed Athlete'}, admin)).status,200);
+  const status = await (await api('/api/push/status?userName=Renamed%20%20Athlete&endpoint=https://push.example/device')).json();
+  assert.equal(status.registered, true);
+  const job = {app:'training-signup', notificationId:'renamed', recipients:[' Renamed  Athlete '], title:'Training'};
+  assert.equal((await api('/api/notifications/send', job, {'X-Hub-Notify-Secret':'test-notify-secret'})).status, 200);
+  assert.equal(sent.length, 1);
+  fs.writeFileSync(process.env.HUB_STATE_FILE, '{invalid');
+  assert.equal((await api('/api/push/subscribe', {userName:'Renamed Athlete',subscription})).status,500);
+  assert.equal(fs.readFileSync(process.env.HUB_STATE_FILE,'utf8'),'{invalid');
+});

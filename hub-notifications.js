@@ -38,9 +38,9 @@ if (nameInput) {
 
 function setEnabledButton(userName) {
   if (!enableButton) return;
-  enableButton.textContent = userName ? "Enabled" : "Enable";
+  enableButton.textContent = userName ? "Renew" : "Enable";
   enableButton.dataset.enabled = userName ? "true" : "false";
-  enableButton.setAttribute("aria-label", userName ? `Notifications enabled for ${userName}` : "Enable notifications");
+  enableButton.setAttribute("aria-label", userName ? `Renew notifications for ${userName}` : "Enable notifications");
 }
 
 setEnabledButton("");
@@ -257,7 +257,7 @@ function urlBase64ToUint8Array(base64String) {
 }
 
 async function getPublicKey() {
-  const response = await fetch("/api/push/public-key");
+  const response = await fetch("/api/push/public-key", { cache: "no-store", signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw new Error("Could not load notification key.");
   const data = await response.json();
   if (!data.configured || !data.publicKey) {
@@ -266,43 +266,92 @@ async function getPublicKey() {
   return data.publicKey;
 }
 
-async function currentPushEndpoint() {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return "";
+async function currentPushSubscription() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return null;
   const registration = await navigator.serviceWorker.getRegistration();
   const subscription = await registration?.pushManager.getSubscription();
-  return subscription?.endpoint || "";
+  return subscription || null;
 }
 
+async function savePushSubscription(userName, subscription, restoreOnly = false) {
+  const response = await fetch("/api/push/subscribe", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ userName, subscription, restoreOnly }),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || "Could not save this device.");
+  }
+}
+
+function subscriptionMatchesKey(subscription, publicKey) {
+  const actual = subscription?.options?.applicationServerKey;
+  if (!actual) return true; // Some browsers do not expose it.
+  const expected = urlBase64ToUint8Array(publicKey);
+  const bytes = new Uint8Array(actual);
+  return bytes.length === expected.length && bytes.every((byte, i) => byte === expected[i]);
+}
+
+let checkingSavedRegistration = false;
+
 async function verifySavedNotificationStatus() {
+  if (checkingSavedRegistration || enableButton?.disabled) return;
   const savedName = registeredName(savedNotificationName());
   if (!savedName) {
     setEnabledButton("");
     return;
   }
 
-  nameInput.value = savedName;
+  checkingSavedRegistration = true;
+  // Do not overwrite a different name the user is currently choosing.
+  if (normaliseName(nameInput.value).toLowerCase() !== normaliseName(savedName).toLowerCase()) {
+    checkingSavedRegistration = false;
+    return;
+  }
   try {
     if (!("Notification" in window) || Notification.permission !== 'granted') throw new Error('Notifications are not allowed');
-    const endpoint = await currentPushEndpoint();
+    const subscription = await currentPushSubscription();
+    const endpoint = subscription?.endpoint;
     if (!endpoint) {
       setEnabledButton('');
       setStatus('Enable notifications on this device to receive training reminders.', 'error');
       return;
     }
+    if (!subscriptionMatchesKey(subscription, await getPublicKey())) {
+      setEnabledButton("");
+      setStatus("The push key has changed. Tap Enable to renew this device.", "error");
+      return;
+    }
     const params = new URLSearchParams({ userName: savedName });
     if (endpoint) params.set("endpoint", endpoint);
-    const response = await fetch(`/api/push/status?${params.toString()}`, { cache: "no-store" });
+    const response = await fetch(`/api/push/status?${params.toString()}`, { cache: "no-store", signal: AbortSignal.timeout(10000) });
     if (!response.ok) throw new Error("Could not check notification status.");
     const data = await response.json();
-    if (data.registered) {
+    if (!data.registered && !data.deviceRegistered) {
+      if (!members.some(member => member.name === savedName && member.active !== false)) { setEnabledButton(""); setStatus("This roster profile is inactive. Contact your coach.", "error"); return; }
+      // Re-register only a previously saved identity and an existing browser
+      // subscription. Never take over a device assigned to someone else.
+      if (registeredName(nameInput.value) !== savedName || savedNotificationName() !== savedName || enableButton?.disabled) return;
+      await savePushSubscription(savedName, subscription, true);
+    } else if (!data.registered) {
+      setEnabledButton("");
+      setStatus("This device has a different registration. Confirm your name and tap Enable.", "error");
+      return;
+    }
+    if (registeredName(nameInput.value) === savedName && savedNotificationName() === savedName) {
       setEnabledButton(savedName);
       setStatus(`${savedName} is set up for Hub notifications on this device.`, "success");
       return;
     }
     setEnabledButton("");
     setStatus(`${savedName} needs notifications enabled again on this device.`, "error");
-  } catch {
+  } catch (error) {
     setEnabledButton("");
+    setStatus(error.message || "Could not verify notifications. Tap Enable to retry.", "error");
+  } finally {
+    checkingSavedRegistration = false;
   }
 }
 
@@ -342,22 +391,19 @@ async function enableHubNotifications(event) {
     if (!registration.active) {
       throw new Error("Notifications are not ready yet. Refresh the Hub and try once more.");
     }
-    const existing = await registration.pushManager.getSubscription();
+    let existing = await registration.pushManager.getSubscription();
+    if (existing) {
+      // An explicit Enable/Renew tap may be needed even when a browser still
+      // reports an endpoint the push provider has already rejected.
+      await existing.unsubscribe();
+      existing = null;
+    }
     const subscription = existing || await registration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey: urlBase64ToUint8Array(publicKey),
     });
 
-    const response = await fetch("/api/push/subscribe", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ userName, subscription }),
-    });
-
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      throw new Error(data.error || "Could not save this device.");
-    }
+    await savePushSubscription(userName, subscription);
 
     nameInput.value = userName;
     localStorage.setItem(HUB_NOTIFY_NAME_KEY, userName);
@@ -564,6 +610,10 @@ rosterBody?.addEventListener("click", (event) => {
   if (saveButton) void saveRosterRow(saveButton);
   const deleteButton = event.target.closest("[data-roster-delete]");
   if (deleteButton) void deleteRosterRow(deleteButton);
+});
+window.addEventListener("focus", () => { void verifySavedNotificationStatus(); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) void verifySavedNotificationStatus();
 });
 void loadMembers();
 if ('serviceWorker' in navigator) {
